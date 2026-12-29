@@ -1,12 +1,14 @@
 # ZhiVault
 
-一个私有的知乎阅读与归档 CLI。按链接或 ID 保存回答、专栏和问题，保留原始富文本、历史版本及可下载的图片。归档目录可以直接复制，断网后打开 `index.html` 即可阅读。
+ZhiVault 是一个非官方的知乎阅读与本地归档 CLI。按链接或 ID 保存回答、专栏和问题，保留原始富文本、历史版本及可下载的图片。归档目录可以直接复制，断网后打开 `index.html` 即可阅读。
 
 ## 本地使用
 
-使用 Python 3.11 或更新版本。以下示例在仓库根目录运行，使用 uv 创建的虚拟环境。只需要环境变量或手动登录时可去掉 `--extra browser`。
+使用 Python 3.11 或更新版本。以下示例使用 uv 创建虚拟环境。只需要环境变量或手动登录时可去掉 `--extra browser`。
 
 ```sh
+git clone https://github.com/HatanoKawa/zhivault.git
+cd zhivault
 uv sync --frozen --extra browser
 source .venv/bin/activate
 zhivault --help
