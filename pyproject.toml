@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling>=1.26,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "zhivault"
+version = "0.1.0"
+description = "Read and archive Zhihu answers, articles and selected discussions offline"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "beautifulsoup4>=4.13,<5",
+  "filelock>=3.20,<4",
+  "httpx[socks]>=0.28,<0.29",
+  "markdownify>=1.2,<2",
+  "nh3>=0.3,<0.4",
+]
+
+[project.optional-dependencies]
+browser = ["browser-cookie3>=0.20,<1"]
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
+
+[project.scripts]
+zhivault = "zhivault.cli:main"
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

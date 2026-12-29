@@ -1,0 +1,104 @@
+# ZhiVault
+
+一个私有的知乎阅读与归档 CLI。按链接或 ID 保存回答、专栏和问题，保留原始富文本、历史版本及可下载的图片。归档目录可以直接复制，断网后打开 `index.html` 即可阅读。
+
+## 本地使用
+
+使用 Python 3.11 或更新版本。以下示例在仓库根目录运行，使用 uv 创建的虚拟环境。只需要环境变量或手动登录时可去掉 `--extra browser`。
+
+```sh
+uv sync --frozen --extra browser
+source .venv/bin/activate
+zhivault --help
+```
+
+也可在已有 Python 虚拟环境中执行 `python -m pip install '.[browser]'`。无需安装第三方知乎 CLI、启动 MCP 服务或部署数据库。
+
+将下例的 URL 换成希望保存的链接。授权仅用于本机当前用户有权访问的内容。
+
+```sh
+URL='https://www.zhihu.com/question/11/answer/22'
+zhivault read "$URL" --auth browser --format md
+zhivault archive "$URL" --auth browser --output ./archive --report json
+zhivault verify ./archive/questions/11/answers/22 --report json
+```
+
+`read` 不创建归档。默认的 `archive` 写入原文、HTML 和 Markdown，尝试本地保存图片和公式，不下载评论。重复执行相同命令会复用已校验的图片并重试缺项。没有明确全文标记时，`coverage` 为 `unknown`。
+
+## 身份与登录
+
+- 支持完整知乎链接、`question:11`、`answer:22`、`article:33`。纯数字按回答 ID 处理。所有 ID 均以字符串写入 JSON。
+- 网页接口默认匿名。显式选择 `--auth browser` 才会尝试读取本机 Chrome 中的知乎登录态。系统可能请求授权，可以拒绝或取消。Chrome 不可用时，可用 `--auth prompt` 在终端隐藏输入本人登录值。
+- 无人值守可用 `--auth env`，由调用方在该进程环境中提供 `ZHIVAULT_Z_C0` 和可选的 `ZHIVAULT_XSRF`。不要把值写入命令行、任务消息、仓库或日志。CLI 不保存凭据缓存。
+- 关键词搜索、问题回答列表和找回摘要可使用知乎开放平台。在 macOS 上 `--keychain` 读取已有的服务名 `zhihu-mcp`、账号名 `codex` 的钥匙串条目，也支持调用方提供 `ZHIVAULT_ACCESS_SECRET`。工具不会创建或修改该条目。
+- 搜索和读取问题时，匿名模式选用已显式配置的开放平台凭据。选择网页登录后优先使用网页接口。回答和专栏全文通过网页接口读取，开放平台返回的列表摘要不会作为全文保存。
+- 网页和开放平台请求默认直连。`--proxy` 允许使用当前进程的代理环境变量。媒体下载只向允许的 HTTPS 主机直连，不携带登录信息。站点可能返回 403、限流或登录验证，CLI 不会自动换身份重试。
+
+## 检索与即时阅读
+
+```sh
+zhivault search '机器学习' --keychain --limit 5 --format json
+zhivault read question:11 --keychain --limit 5 --offset 0 --format json
+zhivault read article:33 --auth browser --format text
+zhivault comments answer:22 --auth browser --scope roots --max-pages 2
+zhivault list question:11 --offline --output ./archive --format json
+```
+
+`search` 查询知乎在线内容，可用 `--type answer|article|question` 筛选。官方搜索单次最多取 10 条候选，再按类型筛选。网页搜索和问题详情可能受到访问限制。问题列表支持分页，只有摘要时使用 JSON 读取 `answers` 和 `paging`，返回码为 2。归档问题只尝试保存问题详情，不批量采集全部回答。离线 `list` 只列出本地已有回答。跨来源全文搜索交给上层归档系统。
+
+## 归档、导出与增补
+
+| 选项 | 行为 |
+| --- | --- |
+| `-o` / `--output` | 指定归档根目录，缺省读取 `ZHIVAULT_ROOT` 或使用当前目录下的 `archive/` |
+| `--formats html,md` | 可选 `html`、`md`、`txt`、`json` 的逗号组合或 `all`。原始快照和规范文本独立保留，已有阅读格式会在重新归档时同步更新 |
+| `--assets local` | 保存可用的知乎图片和公式图。可改用 `link` 保留可点击的链接，或 `none` 省略二进制资源 |
+| `--math both` | 尽量保存公式图和 TeX，另有 `latex`、`svg`、`none`。公式图缺失时保留可用的源码，不会在本地合成 SVG |
+| `--comments none` | `roots` 只取一级评论，`all` 遍历可见回复，`selected` 导入选择清单。在线采集默认最多 50 页，达到预算时标记部分完成 |
+
+```sh
+zhivault archive "$URL" --auth browser --formats all --comments roots --max-pages 3
+ITEM=./archive/questions/11/answers/22
+zhivault update "$ITEM" --selection chosen.json
+zhivault export "$ITEM" --formats html,md --local-assets
+zhivault verify "$ITEM"
+```
+
+- `export` 在原目录离线生成或替换所选阅读文件。`--local-assets` 优先使用历史已下载资源。把个人注释保存在其他文件中，以免重新导出时被覆盖。
+- `update` 只处理讨论区，支持 `--comments roots|all` 或离线 [选择文件](docs/selection.md)。即使原链接失效，已有正文仍可增补讨论。
+- `archive --from-file snapshot.json` 可导入可信的旧原型快照。见[文件格式](docs/archive-format.md)。离线导入时显式指定 `--assets none`，不选择在线评论。
+- `verify` 比对历史正文、阅读文件、已下载资源和独立评论清单。校验通过只说明文件与本地清单一致。它不能证明上游是否截断，也不能抵御清单和内容一起丢失，请保留独立备份。
+
+第一版以静态阅读为主。视频、音频、一般附件、外部图床和评论图片均不保证下载。正文里识别到且未能按要求保存的资源会列为缺项。浏览器插件和常驻 Hermes 服务尚未实现。
+
+## Hermes 调用约定
+
+直接以参数数组调用可执行文件，使用既定的归档根目录和 `--report json`。请勿把网页文本拼进 shell 指令。标准输出承载结果，诊断写入标准错误。
+
+| 退出码 | 处理建议 |
+| --- | --- |
+| 0 | 请求已完成。读取 `coverage`、资源统计和讨论范围，再报告保存内容 |
+| 2 | 仅取得摘要、部分资源或部分讨论，或仍需排查。保留已有结果，提示缺项 |
+| 1 | 目标无效、请求或校验失败等。查看错误，避免覆盖既有副本 |
+
+将归档报告里的 `directory` 与传入的根目录拼接可得到本地位置。检查 `new_version` 可区分新增版本和重复保存。正文和讨论状态分开，`integrity=ok` 与 `discussion_status=partial` 可以同时成立。
+
+## 辅助找回
+
+```sh
+zhivault recover "$URL" --offline --output ./archive
+zhivault recover "$URL" --auth browser --keychain --pages 1
+```
+
+优先核对已存版本。无可用本地版本时尝试原站，必要时凭带有问题 ID 的回答链接查询官方摘要。此命令只输出线索，不写归档，也不自动进行跨站查找、视频转录或推断补写。需要深入排查时参考 [AI 排查指南](docs/zhihu-recovery-guide.md)。
+
+## 开发
+
+```sh
+uv sync --frozen
+uv run --frozen pytest -q
+uv run --frozen ruff check
+uv run --frozen ruff format --check
+```
+
+测试使用合成数据和模拟响应，无需真实账号或密钥。
