@@ -14,7 +14,7 @@ from xml.etree import ElementTree as ET
 import httpx
 from bs4 import BeautifulSoup, Comment, Tag
 
-from . import formulas, richtext
+from . import formulas, richtext, videos
 
 MAX_BYTES = 24 * 1024 * 1024
 MAX_EMBEDS = 256
@@ -77,7 +77,7 @@ def _permitted(url: str, kind: str) -> bool:
     )
 
 
-def document(raw: str) -> BeautifulSoup:
+def document(raw: str, *, video_refs: list[dict] | None = None) -> BeautifulSoup:
     soup = BeautifulSoup(raw, "html.parser")
     for node in soup.find_all(string=lambda text: isinstance(text, Comment)):
         node.extract()
@@ -99,6 +99,9 @@ def document(raw: str) -> BeautifulSoup:
     for picture in soup.find_all("picture"):
         if img := picture.find("img"):
             picture.replace_with(img.extract())
+    references = videos.extract(soup, safe_url)
+    if video_refs is not None:
+        video_refs.extend(references)
     richtext.expand(soup, safe_url)
     return soup
 
@@ -130,15 +133,13 @@ def embeds(soup: BeautifulSoup):
         hint = _tex(tag)
         kind = ""
         url = ""
-        if tag.name in {"audio", "video", "iframe"} or "video-box" in classes or draft == "video":
-            kind = "audio" if tag.name == "audio" else "video"
+        if tag.get("data-zv-video"):
+            kind = "video"
+            url = safe_url(tag.get("href"))
+        elif tag.name == "audio":
+            kind = "audio"
             source = tag.find("source")
-            url = safe_url(tag.get("href") or tag.get("src") or (source and source.get("src")))
-            lens_id = tag.get("data-lens-id", "")
-            if not lens_id and (player := tag.find(attrs={"data-lens-id": True})):
-                lens_id = player["data-lens-id"]
-            if not url and re.fullmatch("[0-9]+", lens_id):
-                url = "https://www.zhihu.com/video/" + lens_id
+            url = safe_url(tag.get("src") or (source and source.get("src")))
         elif tag.name in {"object", "embed"} or draft in {"file", "attachment"}:
             kind = "attachment"
             url = safe_url(tag.get("data") or tag.get("href") or tag.get("src"))
@@ -149,8 +150,6 @@ def embeds(soup: BeautifulSoup):
             path = urlsplit(url).path
             if tag.has_attr("download") or _ATTACHMENT.search(path) or "file-link" in classes:
                 kind = "attachment"
-            elif re.fullmatch(r"/(?:z)?video/[0-9]+/?", path):
-                kind = "video"
         elif tag.name in {"img", "math"} or hint or "ztext-math" in classes:
             inner = tag if tag.name == "img" else tag.find("img")
             url = _image_url(inner) if inner else ""
@@ -401,7 +400,13 @@ def _write(directory: Path, data: bytes, ext: str) -> dict:
 
 
 def prepare(
-    raw: str, directory: Path | None, policy: str, previous: list[dict], *, math: str = "both"
+    raw: str,
+    directory: Path | None,
+    policy: str,
+    previous: list[dict],
+    *,
+    math: str = "both",
+    video_refs: list[dict] | None = None,
 ) -> list[dict]:
     if policy not in {"local", "link", "none"}:
         raise ValueError("Unsupported resource policy")
@@ -412,7 +417,7 @@ def prepare(
     budget = MAX_TOTAL_BYTES
     client = None
     with ExitStack() as stack:
-        for _, kind, url, label in embeds(document(raw)):
+        for _, kind, url, label in embeds(document(raw, video_refs=video_refs)):
             key = (kind, url, label if kind == "formula" or not url else "")
             if key in result:
                 continue
@@ -426,6 +431,12 @@ def prepare(
             }
             if kind == "formula":
                 entry["tex"] = label
+            if kind == "video":
+                if url:
+                    entry.update(status="referenced")
+                else:
+                    entry.update(reason="missing_video_source")
+                continue
             if policy == "none" or (kind == "formula" and math == "none"):
                 entry.update(status="omitted", reason="policy")
             elif kind == "formula" and math == "latex":
@@ -433,6 +444,9 @@ def prepare(
                     entry.update(status="omitted", reason="policy")
                 else:
                     entry.update(reason="missing_tex")
+            elif kind == "formula" and math == "both" and formulas.text_formula(label):
+                entry.update(status="inline")
+                continue
             elif policy == "link" and url:
                 entry.update(status="linked")
             elif kind not in {"image", "formula"}:

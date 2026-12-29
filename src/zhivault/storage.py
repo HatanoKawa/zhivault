@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 from filelock import FileLock, Timeout
 
 from . import render
-from .assets import resource_key
+from .assets import document, resource_key
 from .models import NUMBER, Target, VaultError
 
 FORMATS = {"html": "index.html", "md": "article.md", "txt": "article.txt", "json": "article.json"}
@@ -109,6 +109,37 @@ def _source(version: str, filename: str) -> str:
     return f"versions/{version}/{filename}"
 
 
+def _video_sources(folder: Path, doc: dict, references: list[dict]) -> dict | None:
+    """Publish a deterministic per-version handoff, independent of the reading formats."""
+    if not references:
+        return None
+    version = doc["version"]
+    path = _source(version, "video-sources.json")
+    payload = encode(
+        {
+            "schema": 1,
+            "mode": "references_only",
+            "key": doc["key"],
+            "origin": doc["target"],
+            "version": version,
+            "references": references,
+        }
+    )
+    dest = child(folder, path)
+    checksum = digest(payload)
+    if not dest.is_file() or file_hash(dest) != checksum:
+        write(dest, payload)
+    summary = {
+        "path": path,
+        "sha256": checksum,
+        "recorded": sum(r["target"] is not None for r in references),
+        "unresolved": sum(r["target"] is None for r in references),
+        "citations": sum("cited_source" in r for r in references),
+    }
+    doc["versions"][version]["video_sources"] = summary
+    return summary
+
+
 def _validate(doc: dict) -> None:
     if doc["schema"] != 1:
         raise VaultError("不支持的清单版本")
@@ -130,10 +161,22 @@ def _validate(doc: dict) -> None:
             raise VaultError("快照文件清单不完整")
         if not isinstance(entry["resources"], list):
             raise VaultError("无效的资源列表")
+        if "video_sources" in entry:
+            video = entry["video_sources"]
+            if video["path"] != _source(version, "video-sources.json") or not SHA.fullmatch(
+                video["sha256"]
+            ):
+                raise VaultError("无效的视频来源清单")
         for res in entry["resources"] + entry.get("downloaded", []):
             if not isinstance(res, dict):
                 raise VaultError("无效的资源记录")
-            if res["status"] not in {"saved", "linked", "omitted", "failed"}:
+            if res["status"] == "referenced":
+                if res["kind"] != "video" or "video_sources" not in entry or not res["url"]:
+                    raise VaultError("视频缺少来源记录")
+            elif res["status"] == "inline":
+                if res["kind"] != "formula" or not res.get("tex"):
+                    raise VaultError("缺少公式源码")
+            elif res["status"] not in {"saved", "linked", "omitted", "failed"}:
                 raise VaultError("无效的资源状态")
             if res["status"] == "saved":
                 path = res["path"]
@@ -271,7 +314,9 @@ def archive(root: Path, snapshot: dict, *, formats: set[str], assets: str, math:
         entry = versions[version]
         previous = entry.get("downloaded", entry["resources"])
         child(folder, "assets")
-        resources = render.prepare(raw, folder, assets, previous, math=math)
+        references = []
+        resources = render.prepare(raw, folder, assets, previous, math=math, video_refs=references)
+        video = _video_sources(folder, doc, references)
         entry["resources"] = resources
         # Separate the requested view policy from the durable URL-to-file mapping.
         entry["downloaded"] = list(
@@ -307,7 +352,7 @@ def archive(root: Path, snapshot: dict, *, formats: set[str], assets: str, math:
         ),
         "resources": {
             s: sum(r["status"] == s for r in resources)
-            for s in ("saved", "failed", "linked", "omitted")
+            for s in ("saved", "failed", "linked", "omitted", "referenced", "inline")
         },
         "errors": [
             {
@@ -318,6 +363,8 @@ def archive(root: Path, snapshot: dict, *, formats: set[str], assets: str, math:
             for r in failed
         ],
     }
+    if video:
+        report["video_sources"] = video
     if t.kind != "article":
         try:
             refresh_question(root, t.question_id or t.id)
@@ -333,6 +380,20 @@ def export(folder: Path, formats: set[str], math: str | None, local_assets: bool
         raw, meta = load_source(folder, doc)
         entry = doc["versions"][doc["version"]]
         resources = entry["resources"]
+        # Recover a missing index from the verified local source, including pre-0.2 archives.
+        refs = []
+        if "video_sources" in entry:
+            document(raw, video_refs=refs)
+        else:
+            scanned = render.prepare(raw, None, "none", [], video_refs=refs)
+            if refs:
+                resources = [r for r in resources if r["kind"] != "video"]
+                resources.extend(r for r in scanned if r["kind"] == "video")
+                entry["resources"] = resources
+                if doc["stage"] == "ready":
+                    partial = any(r["status"] == "failed" or r.get("missing") for r in resources)
+                    doc["status"] = "partial" if partial else "complete"
+        video = _video_sources(folder, doc, refs)
         if local_assets:
             cached = {resource_key(r): r for r in entry.get("downloaded", [])}
             resources = [cached.get(resource_key(r), r) for r in resources]
@@ -351,7 +412,10 @@ def export(folder: Path, formats: set[str], math: str | None, local_assets: bool
             resources,
         )
         write(child(folder, "manifest.json"), encode(doc))
-    return {"status": doc["status"], "key": doc["key"], "exported": files}
+    report = {"status": doc["status"], "key": doc["key"], "exported": files}
+    if video:
+        report["video_sources"] = video
+    return report
 
 
 def lock_existing(folder: Path) -> FileLock:
@@ -370,6 +434,8 @@ def verify(folder: Path) -> dict:
             raise VaultError("资源清单无效")
         for version, item in doc["versions"].items():
             expected.update({_source(version, k): v for k, v in item["source"].items()})
+            if video := item.get("video_sources"):
+                expected[video["path"]] = video["sha256"]
             for r in item["resources"] + item.get("downloaded", []):
                 if r["status"] == "saved":
                     expected[r["path"]] = r["sha256"]

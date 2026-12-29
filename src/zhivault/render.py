@@ -13,7 +13,7 @@ from bs4 import BeautifulSoup
 from markdownify import MarkdownConverter
 
 from .assets import asset_path, document, embeds, prepare, resource_key, safe_url
-from .formulas import inline_math
+from .formulas import inline_math, text_formula
 
 __all__ = ["page", "plain", "prepare", "render"]
 
@@ -114,7 +114,10 @@ def _attribute(tag: str, name: str, value: str) -> str | None:
             "formula",
             "asset-note",
             "formula-image",
+            "formula-text",
+            "formula-block",
             "card-cover",
+            "video-source",
         } or _LANG.fullmatch(value):
             return value
         return None
@@ -131,10 +134,11 @@ def _clean(soup: BeautifulSoup) -> str:
         attributes={
             "a": {"href"},
             "ol": {"start"},
+            "p": {"class"},
             "img": {"src", "alt", "class", "title"},
             "td": {"colspan", "rowspan"},
             "th": {"colspan", "rowspan"},
-            "span": {"class"},
+            "span": {"class", "title"},
             "code": {"class"},
             "pre": {"class"},
         },
@@ -155,8 +159,21 @@ def _body(raw: str, resources: list[dict], math: str) -> str:
         if (formula and math == "none") or (cover and not src):
             tag.decompose()
             continue
+        if kind == "video":
+            if not url:
+                replacement["class"] = "asset-note"
+                replacement.string = "〔未能识别视频来源〕"
+            else:
+                if tag.get("data-zv-video") == "embed":
+                    replacement["class"] = "video-source"
+                    replacement.append("视频 · 仅记录来源　")
+                anchor = soup.new_tag("a", href=url)
+                anchor.string = (label or "视频") + " ↗"
+                replacement.append(anchor)
         if formula:
             replacement["class"] = "formula"
+            if tag.parent.name == "p" and len(tag.parent.contents) == 1:
+                tag.parent["class"] = "formula-block"
         if src and not (formula and math == "latex" and label):
             img = soup.new_tag("img", src=src, alt=label or _NAMES[kind])
             if formula:
@@ -166,7 +183,11 @@ def _body(raw: str, resources: list[dict], math: str) -> str:
             elif cover:
                 img["class"] = "card-cover"
             replacement.append(img)
-        if formula and label and (math == "latex" or not src):
+        if formula and not src and math == "both" and (flow := text_formula(label)):
+            text = soup.new_tag("span", title=label, attrs={"class": "formula-text"})
+            text.string = flow
+            replacement.append(text)
+        elif formula and label and (math == "latex" or not src):
             code = soup.new_tag("code", attrs={"class": "tex"})
             code.string = label
             replacement.append(code)
@@ -191,11 +212,15 @@ def _body(raw: str, resources: list[dict], math: str) -> str:
 
 def _text(raw: str, math: str) -> str:
     soup = document(raw)
-    for tag, kind, _, label in embeds(soup):
+    for tag, kind, url, label in embeds(soup):
         if kind == "image" and tag.get("data-card-cover") == "1":
             tag.decompose()
             continue
         value = label or f"〔{_NAMES[kind]}〕"
+        if kind == "video":
+            value = f"{value}（{url}）" if url else "〔未能识别视频来源〕"
+            if tag.get("data-zv-video") == "embed":
+                value = "\n" + value + "\n"
         if kind == "formula" and math == "none":
             value = ""
         tag.replace_with(value)
@@ -256,7 +281,12 @@ class _Markdown(MarkdownConverter):
         return f"{fence}{pad}{source}{pad}{fence}" if source else ""
 
     def convert_img(self, el, text, parent_tags):
-        label = _single(el.get("alt", ""))
+        alt = el.get("alt", "")
+        if "formula-image" in el.get("class", []):
+            # Preserve TeX spacing in the Markdown image description.
+            label = _md(re.sub(r"[\r\n]+", " ", _CONTROL.sub("", alt)))
+        else:
+            label = _single(alt)
         src = el.get("src")
         return f"![{label}]({src})" if src else label
 
@@ -308,6 +338,11 @@ pre{padding:1rem;overflow:auto;font-size:.91em;line-height:1.65;tab-size:4}
 pre code{font-size:inherit;color:inherit;padding:0}
 .formula-image{display:inline-block;vertical-align:middle;margin:0 .17em;
  background:#fff;padding:.12em;border-radius:3px}
+.formula-text{color:var(--accent);font-weight:600}
+.formula-block{text-align:center;margin:1.45em 0}
+.video-source{display:block;margin:1.5em 0 .5em;padding:.8em 1em;color:var(--quiet);
+ font-size:.94em;background:var(--wash);border-left:3px solid var(--accent)}
+.video-source a{font-weight:600}
 .card-cover{display:inline-block;vertical-align:middle;width:4.5em;height:3em;
  object-fit:cover;margin:0 .65em 0 0;border-radius:4px}
 .tex{white-space:pre-wrap;overflow-wrap:anywhere}

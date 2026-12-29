@@ -95,6 +95,20 @@ def test_bad_details_never_use_excerpt(network, bad):
         client.fetch(A)
 
 
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<a class="video-box" data-lens-id="234"></a>',
+        '<iframe src="https://media.example/player"></iframe>',
+    ],
+)
+def test_video_only_answer(network, markup):
+    network.replies.append({**ANSWER, "content": markup})
+    with Client() as client:
+        assert client.fetch(A)["content_html"] == markup
+    assert len(network.requests) == 1
+
+
 def test_media_only_article_and_env_headers(monkeypatch, network):
     monkeypatch.setenv("ZHIVAULT_Z_C0", "session-example")
     monkeypatch.setenv("ZHIVAULT_XSRF", "xsrf-example")

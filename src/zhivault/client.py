@@ -87,7 +87,8 @@ def _detail(target: Target, item: dict) -> dict:
         for tag in soup.find_all(["script", "style", "template", "noscript"]):
             tag.decompose()
         if not soup.get_text(strip=True) and not soup.select_one(
-            "img[src], img[data-original], img[data-actualsrc], video, audio, math, svg, [data-tex]"
+            "img[src], img[data-original], img[data-actualsrc], video, audio, math, svg, "
+            "[data-tex], [data-draft-type=video], .video-box, iframe[src]"
         ):
             raise VaultError("未找到可保存的正文或媒体")
     return {

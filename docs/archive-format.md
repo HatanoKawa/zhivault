@@ -13,6 +13,7 @@ questions/<问题ID>/
             metadata.json         来源、署名、时间、覆盖程度
             content.html          未经清理的原始 HTML 片段
             body.txt              带分段、图片占位和公式的文本
+            video-sources.json    可选，按正文出现顺序记录视频及注明的出处
         assets/                   按内容哈希命名的本地资源
         index.html                本地阅读入口
         article.md                Markdown
@@ -24,11 +25,40 @@ articles/<文章ID>/                与单条回答内部结构一致
 
 使用 `index.html` 阅读。原始 `content.html` 用于保存证据和重新导出，应当作不受信任的输入，不要直接在有权限的网页或应用中执行。归档目录内的 `.zhivault.lock` 由写入程序管理，文件本身存在不代表锁被占用。
 
+## 视频来源
+
+每个含视频的正文版本都有独立清单。读取 `manifest.json` 的 `versions[version].video_sources` 获取相对于条目目录的 `path` 和校验值 `sha256`。归档和导出报告中的 `video_sources` 同时给出已记录的引用次数 `recorded`、无法定位的内嵌视频数 `unresolved` 和配对的出处数 `citations`。同一个视频多次出现会保留多处引用。资源统计 `resources.referenced` 按链接去重，包含出处链接。
+
+以下为一条合成的 `references` 记录。
+
+```json
+{
+  "position": 1,
+  "type": "embed",
+  "label": "知乎视频",
+  "target": {"platform": "zhihu", "id": "123", "url": "https://www.zhihu.com/video/123"},
+  "citation_label": "实验演示",
+  "cited_source": {
+    "platform": "youtube",
+    "id": "Test_a-B123",
+    "url": "https://www.youtube.com/watch?v=Test_a-B123&t=15s",
+    "start_seconds": 15
+  }
+}
+```
+
+- 清单根对象含 `schema=1`、`mode=references_only`、条目标识 `key`、来源条目 `origin`、正文版本 `version` 和 `references` 数组。使用 `key`、`version` 和从 1 开始的 `position` 定位一处引用。可选的 `paragraph_pid` 和 `citation_pid` 是原站段落 ID。
+- `type` 为 `embed` 或 `link`。保留可识别的播放起点 `start_seconds` 和 B 站分 P 编号 `part`。普通外部播放器或视频直链可能只有 `platform=external` 和 `url`。无法识别的内嵌视频保留 `target=null` 和 `error=missing_video_source`，该次归档标记为部分完成。
+- 当视频紧邻的下一段或图注明确标了出处且只含一个可识别的视频链接时，才将其记为 `cited_source`。此关系不保证两处内容一致。其他已识别的视频链接各自记录。普通网页链接仍保留在阅读文件中。
+- ZhiVault 只解析原始 HTML，不探测视频能否播放。上层系统负责独立管理视频，有需要时应先校验来源地址和平台，避免把不可信的链接或标题直接拼接为命令。不要在本清单里追加下载状态，`verify` 会校验历史清单，`export` 会按当前版本的原始 HTML 重建清单。
+
 ## 公式与文献
 
 本地排版的公式资源在 `resources` 中带有 `generated_by=ziamath` 和原图的 `source_error`，例如 `http_403`。归档报告的 `generated_formulas` 是本次使用的本地生成公式图数量，包含复用的图片。生成图和原图都按内容哈希校验。生成图的字体、间距可能与原站不同，核对时请以 `tex` 和原始快照为准。
 
 阅读版从知乎引用标记中提取文献，按第一次出现的顺序附在文尾。重新导出不会改写历史快照中的 `body.txt`。
+
+仅在排版时忽略公式末尾的一个换行标记，保留 `cases` 内的分行。支持最多八行的简单双列分段函数。默认模式下，中文逻辑链可按 `inline` 保存，在 HTML 和 Markdown 中显示箭头，纯文本和资源清单保留原始 TeX。显式要求 `--math svg` 时，缺少 SVG 仍会报告缺项。
 
 ## 上层索引
 

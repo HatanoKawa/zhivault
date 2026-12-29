@@ -121,6 +121,17 @@ def test_plain_and_formula_modes(tmp_path, monkeypatch):
             assert "x+y" not in files["article.md"]
 
 
+def test_math_display_copy_preserves_tex_spacing(tmp_path, monkeypatch):
+    _offline(monkeypatch)
+    raw = r'<p><img data-tex=" \alpha \\"></p><p>值<img data-tex="\alpha "></p>'
+    records = render.prepare(raw, tmp_path, "local", [])
+    files = render.render(raw, META, records, "both", {"html", "md"})
+    html = BeautifulSoup(files["index.html"], "html.parser")
+    assert len(html.article.select("p.formula-block")) == 1
+    assert html.article.img["alt"] == r" \alpha \\"
+    assert r"![ \\alpha \\\\]" in files["article.md"]
+
+
 def test_math_sources_without_figures(monkeypatch):
     _offline(monkeypatch)
     raw = r"""<p><span class="ztext-math" data-tex="\frac{x}{2}">fallback</span></p>
@@ -234,10 +245,12 @@ def test_embedded_players_and_links_are_explicit(tmp_path, monkeypatch):
     records = render.prepare(raw, None, "local", [])
     assert [r["kind"] for r in records] == ["video", "audio", "attachment", "image"]
     assert records[0]["url"] == "https://www.zhihu.com/video/120"
-    assert [r["reason"] for r in records[:3]] == ["unsupported_media"] * 3
+    assert records[0]["status"] == "referenced"
+    assert [r["reason"] for r in records[1:3]] == ["unsupported_media"] * 2
     for policy, status in [("link", "linked"), ("none", "omitted")]:
         refs = render.prepare(raw, tmp_path, policy, [])
-        assert all(r["status"] == status for r in refs)
+        assert refs[0]["status"] == "referenced"
+        assert all(r["status"] == status for r in refs[1:])
         html = render.render(raw, META, refs, "both", {"html"})["index.html"]
         assert "<img" not in html and "<audio" not in html
         assert (URL in html) == (policy == "link")
