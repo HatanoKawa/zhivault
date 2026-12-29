@@ -17,9 +17,11 @@ zhivault --help
 将下例的 URL 换成希望保存的链接。授权仅用于本机当前用户有权访问的内容。
 
 ```sh
+# macOS 首次导入，日常使用无需重复执行
+zhivault auth refresh
 URL='https://www.zhihu.com/question/11/answer/22'
-zhivault read "$URL" --auth browser --format md
-zhivault archive "$URL" --auth browser --output ./archive --report json
+zhivault read "$URL" --format md
+zhivault archive "$URL" --output ./archive --report json
 zhivault verify ./archive/questions/11/answers/22 --report json
 ```
 
@@ -28,19 +30,39 @@ zhivault verify ./archive/questions/11/answers/22 --report json
 ## 身份与登录
 
 - 支持完整知乎链接、`question:11`、`answer:22`、`article:33`。纯数字按回答 ID 处理。所有 ID 均以字符串写入 JSON。
-- 网页接口默认匿名。显式选择 `--auth browser` 才会尝试读取本机 Chrome 中的知乎登录态。系统可能请求授权，可以拒绝或取消。Chrome 不可用时，可用 `--auth prompt` 在终端隐藏输入本人登录值。
-- 无人值守可用 `--auth env`，由调用方在该进程环境中提供 `ZHIVAULT_Z_C0` 和可选的 `ZHIVAULT_XSRF`。不要把值写入命令行、任务消息、仓库或日志。CLI 不保存凭据缓存。
+
+### 保存和更新网页登录态
+
+在 macOS 上，先在 Chrome 登录知乎，再运行 `zhivault auth refresh`。首次导入和以后主动更新时，系统可能请求授权。日常使用省略 `--auth` 即可。过去命令中的 `--auth browser` 会强制重新读取 Chrome，请将它移除。
+
+| 命令 | 行为 |
+|---|---|
+| `zhivault auth refresh` | 从 Chrome 导入当前登录态，首次保存或原位更新 |
+| `zhivault auth status` | 离线查看保存时间及已知过期时间，不显示令牌，不向知乎验证 |
+| `zhivault auth clear` | 仅删除 ZhiVault 的本地副本，保留 Chrome 登录及开放平台密钥 |
+
+三个命令都支持 `--format json`。状态字段 `session` 为 `saved`、`missing` 或 `expired`。导入只同步已有登录态，不延长有效期。知乎可提前使登录态失效。若确认已失效，在 Chrome 重新登录后再次执行 `auth refresh`。取消导入或发现输入格式无效时保留原记录。
+
+登录态单独保存在本机钥匙串的 `zhivault.zhihu.com` 服务、`web-session` 账号下。仅存储知乎的 `z_c0`、可选的 `_xsrf`、保存时间与已知过期时间。不要在命令参数、聊天、仓库或归档中放入实际值。Chrome 退出登录或更换账号不会同步清理本地副本，按需执行 `auth clear` 或 `auth refresh`。
+
+- `--auth auto` 是 CLI 默认值。网页请求优先读取已保存的登录态，未保存时匿名访问。已知过期、记录损坏或钥匙串拒绝访问时，CLI 会提示处理。没有自动读取 Chrome 或切换身份重试。
+- `--auth saved` 要求使用已保存的登录态，缺失时直接报错，适合 Hermes。无人值守进程需要能访问同一用户的登录钥匙串。
+- `--auth anonymous` 跳过本地登录态。显式选择 `--auth browser`、`--auth prompt`、`--auth env` 可单次从 Chrome、隐藏输入或环境变量读取，不会覆盖已保存的记录。
+- 手动保存可用 `zhivault auth refresh --source prompt`，也可用 `--source env` 导入进程中的 `ZHIVAULT_Z_C0` 和可选的 `ZHIVAULT_XSRF`。其他操作系统支持单次授权，暂不支持本地持久化。
+
+### 开放平台与网络
+
 - 关键词搜索、问题回答列表和找回摘要可使用知乎开放平台。在 macOS 上 `--keychain` 读取已有的服务名 `zhihu-mcp`、账号名 `codex` 的钥匙串条目，也支持调用方提供 `ZHIVAULT_ACCESS_SECRET`。工具不会创建或修改该条目。
-- 搜索和读取问题时，匿名模式选用已显式配置的开放平台凭据。选择网页登录后优先使用网页接口。回答和专栏全文通过网页接口读取，开放平台返回的列表摘要不会作为全文保存。
-- 网页和开放平台请求默认直连。`--proxy` 允许使用当前进程的代理环境变量。媒体下载只向允许的 HTTPS 主机直连，不携带登录信息。站点可能返回 403、限流或登录验证，CLI 不会自动换身份重试。
+- 在 `auto` 和 `anonymous` 模式下，搜索和问题回答列表优先使用显式配置的开放平台密钥。回答和专栏全文通过网页接口读取，开放平台返回的列表摘要不会作为全文保存。
+- 网页和开放平台请求默认直连。`--proxy` 允许使用当前进程的代理环境变量。媒体下载只向允许的 HTTPS 主机直连，不携带登录信息。站点可能返回 403、限流或登录验证。
 
 ## 检索与即时阅读
 
 ```sh
 zhivault search '机器学习' --keychain --limit 5 --format json
 zhivault read question:11 --keychain --limit 5 --offset 0 --format json
-zhivault read article:33 --auth browser --format text
-zhivault comments answer:22 --auth browser --scope roots --max-pages 2
+zhivault read article:33 --format text
+zhivault comments answer:22 --scope roots --max-pages 2
 zhivault list question:11 --offline --output ./archive --format json
 ```
 
@@ -57,7 +79,7 @@ zhivault list question:11 --offline --output ./archive --format json
 | `--comments none` | `roots` 只取一级评论，`all` 遍历可见回复，`selected` 导入选择清单。在线采集默认最多 50 页，达到预算时标记部分完成 |
 
 ```sh
-zhivault archive "$URL" --auth browser --formats all --comments roots --max-pages 3
+zhivault archive "$URL" --formats all --comments roots --max-pages 3
 ITEM=./archive/questions/11/answers/22
 zhivault update "$ITEM" --selection chosen.json
 zhivault export "$ITEM" --formats html,md --local-assets
@@ -89,7 +111,7 @@ zhivault verify "$ITEM"
 
 ```sh
 zhivault recover "$URL" --offline --output ./archive
-zhivault recover "$URL" --auth browser --keychain --pages 1
+zhivault recover "$URL" --keychain --pages 1
 ```
 
 优先核对已存版本。无可用本地版本时尝试原站，必要时凭带有问题 ID 的回答链接查询官方摘要。此命令只输出线索，不写归档，也不自动进行跨站查找、视频转录或推断补写。需要深入排查时参考 [AI 排查指南](docs/zhihu-recovery-guide.md)。

@@ -212,7 +212,7 @@ class Client:
     """Never forward website cookies to the open platform, or vice versa."""
 
     def __init__(self, auth: str = "anonymous", proxy: bool = False, *, keychain: bool = False):
-        if auth not in ("anonymous", "env", "browser", "prompt"):
+        if auth not in ("auto", "saved", "anonymous", "env", "browser", "prompt"):
             raise VaultError("未知登录方式")
         self._auth = auth
         self._keychain = keychain
@@ -234,7 +234,7 @@ class Client:
 
     @property
     def _official(self) -> bool:
-        return self._auth == "anonymous" and (
+        return self._auth in {"auto", "anonymous"} and (
             self._keychain or bool(os.getenv("ZHIVAULT_ACCESS_SECRET"))
         )
 
@@ -255,6 +255,15 @@ class Client:
                 404: "未找到内容，无法确认原因",
                 429: "已限流，请稍后再试",
             }.get(status, "未跟随重定向" if response.is_redirect else "请求失败")
+            if (
+                status in (401, 403)
+                and self._auth in {"auto", "saved"}
+                and headers is self._web_headers
+            ):
+                if "Cookie" in headers:
+                    hint += "。若登录态已失效，重新登录 Chrome 中的知乎后运行 zhivault auth refresh"
+                else:
+                    hint += "。如需登录，请运行 zhivault auth refresh"
             if url == _WEB + "/api/v4/search_v3" or url.startswith(_WEB + "/api/v4/questions/"):
                 hint += "。" + _OPEN_HINT
             raise _HTTPStatusError(status, hint)

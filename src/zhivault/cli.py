@@ -8,12 +8,13 @@ import os
 import re
 import sys
 from contextlib import ExitStack
+from datetime import datetime
 from importlib.metadata import version
 from pathlib import Path
 
 from filelock import Timeout
 
-from . import discussion, render, storage
+from . import auth, discussion, render, storage
 from .client import Client
 from .models import Target, VaultError
 
@@ -51,9 +52,9 @@ def parse() -> argparse.ArgumentParser:
     def online(parser, official=False):
         parser.add_argument(
             "--auth",
-            choices=("anonymous", "browser", "env", "prompt"),
-            default="anonymous",
-            help="网页授权方式，默认匿名",
+            choices=("auto", "saved", "anonymous", "browser", "env", "prompt"),
+            default="auto",
+            help="默认优先使用已保存的网页登录态，没有记录时匿名访问",
         )
         parser.add_argument("--proxy", action="store_true", help="网页请求采用环境中的代理设置")
         if official:
@@ -90,6 +91,20 @@ def parse() -> argparse.ArgumentParser:
             help="html,md,txt,json 可组合，或 all",
         )
         parser.add_argument("--math", choices=MATH)
+
+    account = commands.add_parser("auth", help="管理本机钥匙串中的知乎网页登录态")
+    actions = account.add_subparsers(dest="action", required=True)
+    refresh = actions.add_parser("refresh", help="导入或更新当前网页登录态")
+    refresh.add_argument(
+        "--source",
+        choices=("browser", "prompt", "env"),
+        default="browser",
+        help="默认从 Chrome 导入，也可以隐藏输入或读取环境变量",
+    )
+    status = actions.add_parser("status", help="查看保存状态和已知过期时间，不联网")
+    clear = actions.add_parser("clear", help="仅删除 ZhiVault 保存的网页登录态")
+    for action in (refresh, status, clear):
+        action.add_argument("--format", choices=("text", "json"), default="text")
 
     read = commands.add_parser("read", help="即时读取，不创建文件")
     read.add_argument("target", type=Target.parse)
@@ -343,6 +358,25 @@ def _writing(args):
         return result
 
 
+def _auth_text(result: dict) -> str:
+    if "removed" in result:
+        return "已清除 ZhiVault 本地登录态。" if result["removed"] else "没有需要清除的本地登录态。"
+    if result["session"] == "missing":
+        return "尚未保存网页登录态。" + result["hint"]
+
+    def local_date(value: str) -> str:
+        return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M %Z")
+
+    lines = [f"本地登录态保存于 {local_date(result['saved_at'])}"]
+    if result["session"] == "expired":
+        lines.append("登录态已过期。" + result["hint"])
+    elif result["expires_at"]:
+        lines.append(f"浏览器标注的过期时间为 {local_date(result['expires_at'])}")
+    else:
+        lines.append("未提供过期时间。")
+    return "\n".join(lines)
+
+
 def _execute(args):
     if args.command == "read":
         return _read(args)
@@ -366,6 +400,9 @@ def _execute(args):
                 print(error, file=sys.stderr)
             return text, STATUS[report["status"]]
         return report, STATUS[report["status"]]
+    if args.command == "auth":
+        result = auth.manage(args.action, getattr(args, "source", "browser"))
+        return (result if args.format == "json" else _auth_text(result)), 0
     if args.command == "recover":
         result = _recover(args)
     elif args.command == "verify":
