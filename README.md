@@ -29,6 +29,8 @@ zhivault verify ./archive/questions/11/answers/22 --report json
 
 `read` 不创建归档。默认的 `archive` 写入原文、HTML 和 Markdown，尝试本地保存图片和公式，不下载评论。重复执行相同命令会复用已校验的图片并重试缺项。没有明确全文标记时，`coverage` 为 `unknown`。
 
+如果只有知乎图片的 CDN 域名发生轮换，重复归档会沿用当前版本和原始快照。图片缺失或校验失败时，会用本次获取的地址重试。图片路径、查询参数、正文或标题等发生变化时仍会产生新版本。已有历史版本不会被合并或删除。
+
 ## 身份与登录
 
 - 支持完整知乎链接、`question:11`、`answer:22`、`article:33`。纯数字按回答 ID 处理。所有 ID 均以字符串写入 JSON。

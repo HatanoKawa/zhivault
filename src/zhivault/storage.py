@@ -15,6 +15,7 @@ from filelock import FileLock, Timeout
 
 from . import render
 from .assets import document, resource_key
+from .cdn import comparison_html
 from .models import NUMBER, Target, VaultError
 
 FORMATS = {"html": "index.html", "md": "article.md", "txt": "article.txt", "json": "article.json"}
@@ -159,6 +160,8 @@ def _validate(doc: dict) -> None:
     for version, entry in versions.items():
         if not SHA.fullmatch(version) or set(entry["source"]) != set(SOURCE):
             raise VaultError("快照文件清单不完整")
+        if "comparison_hash" in entry and not SHA.fullmatch(entry["comparison_hash"]):
+            raise VaultError("快照比对信息无效")
         if not isinstance(entry["resources"], list):
             raise VaultError("无效的资源列表")
         if "video_sources" in entry:
@@ -254,6 +257,25 @@ def _meta(snapshot: dict, t: Target) -> dict:
     return meta
 
 
+def _version_id(folder: Path, doc: dict, comparison_hash: str) -> str:
+    """Reuse the current snapshot first, even if legacy history contains CDN duplicates."""
+    versions = doc["versions"]
+    current = doc.get("version")
+    if current is None or current == comparison_hash:
+        return comparison_hash
+    for version in (current, *(v for v in versions if v != current)):
+        entry = versions[version]
+        if "comparison_hash" not in entry:
+            # Pre-0.2.1 directories are named after the unmodified source. Never
+            # rename one: video references and external indexes use its original ID.
+            old_raw, old_meta = load_source(folder, {**doc, "version": version})
+            old_meta.pop("fetched_utc", None)
+            entry["comparison_hash"] = digest(encode(old_meta) + comparison_html(old_raw))
+        if entry["comparison_hash"] == comparison_hash:
+            return version
+    return comparison_hash
+
+
 def archive(root: Path, snapshot: dict, *, formats: set[str], assets: str, math: str) -> dict:
     t = identity(snapshot)
     meta = _meta(snapshot, t)
@@ -267,7 +289,7 @@ def archive(root: Path, snapshot: dict, *, formats: set[str], assets: str, math:
         and not re.search("<(?:img|video|audio)\\b", raw, re.IGNORECASE)
     ):
         raise VaultError("没有可保存的正文")
-    version = digest(encode(meta) + raw)
+    comparison_hash = digest(encode(meta) + comparison_html(raw))
     meta["fetched_utc"] = snapshot.get("fetched_utc") or now()
     folder = directory(root, t)
     with lock(folder):
@@ -279,12 +301,14 @@ def archive(root: Path, snapshot: dict, *, formats: set[str], assets: str, math:
         else:
             doc = {"schema": 1, "target": t.as_dict(), "key": t.key, "versions": {}, "views": {}}
         versions = doc["versions"]
+        version = _version_id(folder, doc, comparison_hash)
         new = version not in versions
         if new:
             files = {"content.html": raw, "metadata.json": encode(meta), "body.txt": plain}
             for name, text in files.items():
                 write(child(folder, _source(version, name)), text)
             versions[version] = {
+                "comparison_hash": comparison_hash,
                 "source": {name: digest(text) for name, text in files.items()},
                 "captured_at": meta["fetched_utc"],
                 "resources": [],
@@ -315,7 +339,15 @@ def archive(root: Path, snapshot: dict, *, formats: set[str], assets: str, math:
         previous = entry.get("downloaded", entry["resources"])
         child(folder, "assets")
         references = []
-        resources = render.prepare(raw, folder, assets, previous, math=math, video_refs=references)
+        resources = render.prepare(
+            raw,
+            folder,
+            assets,
+            previous,
+            math=math,
+            video_refs=references,
+            fresh_html=snapshot["content_html"] if raw != snapshot["content_html"] else None,
+        )
         video = _video_sources(folder, doc, references)
         entry["resources"] = resources
         # Separate the requested view policy from the durable URL-to-file mapping.

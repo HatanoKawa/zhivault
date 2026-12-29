@@ -15,22 +15,11 @@ import httpx
 from bs4 import BeautifulSoup, Comment, Tag
 
 from . import formulas, richtext, videos
+from .cdn import PICTURE_HOSTS, picture_key
 
 MAX_BYTES = 24 * 1024 * 1024
 MAX_EMBEDS = 256
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
-PICTURE_HOSTS = frozenset(
-    {
-        "pic.zhimg.com",
-        "pic1.zhimg.com",
-        "pic2.zhimg.com",
-        "pic3.zhimg.com",
-        "pic4.zhimg.com",
-        "picx.zhimg.com",
-        "pica.zhimg.com",
-        "picb.zhimg.com",
-    }
-)
 _SUFFIXES = {"jpg", "png", "gif", "webp", "avif", "svg"}
 _ATTACHMENT = re.compile(
     r"\.(?:pdf|docx?|pptx?|xlsx?|zip|7z|rar|tar|gz|epub|csv|txt|apk)$", re.IGNORECASE
@@ -407,12 +396,23 @@ def prepare(
     *,
     math: str = "both",
     video_refs: list[dict] | None = None,
+    fresh_html: str | None = None,
 ) -> list[dict]:
     if policy not in {"local", "link", "none"}:
         raise ValueError("Unsupported resource policy")
     if math not in {"both", "latex", "svg", "none"}:
         raise ValueError("Unsupported formula mode")
-    prior = {resource_key(r): r for r in previous if r.get("status") == "saved"}
+    prior = {
+        (r["kind"], picture_key(r["url"]), r.get("tex", "")): r
+        for r in previous
+        if r.get("status") == "saved"
+    }
+    # Keep original URLs in the manifest and views, but repair via the latest host.
+    fresh = {}
+    if fresh_html and policy == "local":
+        for _, kind, url, _ in embeds(document(fresh_html)):
+            if kind in {"image", "formula"} and _permitted(url, kind):
+                fresh[picture_key(url)] = url
     result = {}
     budget = MAX_TOTAL_BYTES
     client = None
@@ -464,7 +464,8 @@ def prepare(
             else:
                 limit = min(MAX_BYTES, budget)
                 try:
-                    cached = _reuse(directory, prior.get(key, {}), limit)
+                    cache_key = (kind, picture_key(url), entry.get("tex", ""))
+                    cached = _reuse(directory, prior.get(cache_key, {}), limit)
                     if not cached:
                         if url and client is None:
                             client = stack.enter_context(
@@ -478,7 +479,9 @@ def prepare(
                         try:
                             if not url:
                                 raise AssetError("missing_or_invalid_url")
-                            data, ext = _fetch(client, url, kind, limit)
+                            data, ext = _fetch(
+                                client, fresh.get(picture_key(url), url), kind, limit
+                            )
                         except (AssetError, httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
                             if kind != "formula" or not (svg := formulas.typeset(label)):
                                 raise
@@ -493,6 +496,7 @@ def prepare(
                             raise AssetError("too_large")
                         cached = _write(directory, data, ext)
                     entry.update(cached)
+                    prior[cache_key] = entry
                     budget -= cached["size"]
                 except AssetError as exc:
                     entry.update(reason=str(exc))
