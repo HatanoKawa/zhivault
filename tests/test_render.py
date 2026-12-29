@@ -109,8 +109,11 @@ def test_plain_and_formula_modes(tmp_path, monkeypatch):
     for mode in ("both", "svg", "latex", "none"):
         files = render.render(raw, META, records, mode, {"md", "html"})
         html = BeautifulSoup(files["index.html"], "html.parser")
-        assert bool(html.article.select_one("code.tex")) == (mode in {"both", "latex"})
+        assert bool(html.article.select_one("code.tex")) == (mode == "latex")
         assert bool(html.article.find("img")) == (mode in {"both", "svg"})
+        if mode == "both":
+            assert html.article.img["title"] == html.article.img["alt"] == "x+y<z"
+            assert "$x+y" not in files["article.md"]
         assert (item["path"] in files["article.md"]) == (mode in {"both", "svg"})
         if mode in {"none", "latex"}:
             assert render.prepare(raw, tmp_path, "local", [], math=mode)[0]["status"] == "omitted"
@@ -155,7 +158,8 @@ def test_inline_svg_is_reported_but_not_injected():
     assert "<svg" not in output and "bad()" not in output
 
 
-def test_forbidden_math_falls_back_to_tex(tmp_path, monkeypatch):
+def test_forbidden_math_falls_back_to_tex_when_typesetting_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setattr(assets.formulas, "typeset", lambda tex: None)
     raw = '<p>公式<img src="/equation?tex=x%5E2"></p>'
     _mock(monkeypatch, lambda req: httpx.Response(403, text="private"))
     refs = render.prepare(raw, tmp_path, "local", [])
@@ -164,6 +168,40 @@ def test_forbidden_math_falls_back_to_tex(tmp_path, monkeypatch):
     assert "$x^2$" in files["article.md"]
     assert '<code class="tex">x^2</code>' in files["index.html"]
     assert "private" not in str(files)
+
+
+def test_forbidden_formula_renders_locally_and_reuses_verified_svg(tmp_path, monkeypatch):
+    tex = r"a_{\mathrm{b}} = \frac{1}{2} \mathrm{log}\left(\frac{x}{y}\right)"
+    raw = f'<p>按<img eeimg="1" src="/equation?tex=old" data-tex="{tex}">计算</p>'
+    _mock(monkeypatch, lambda req: httpx.Response(403, text="private"))
+    records = render.prepare(raw, tmp_path, "local", [])
+    item = records[0]
+    assert item["status"] == "saved" and "missing" not in item
+    assert item["generated_by"] == "ziamath" and item["source_error"] == "http_403"
+    svg = (tmp_path / item["path"]).read_text()
+    assert "<path " in svg and "href=" not in svg and "<script" not in svg
+    _offline(monkeypatch)
+    monkeypatch.setattr(assets.formulas, "typeset", lambda _: pytest.fail("re-rendered"))
+    assert render.prepare(raw, tmp_path, "local", records) == records
+    files = render.render(raw, META, records, "both", {"md", "html", "txt", "json"})
+    html = BeautifulSoup(files["index.html"], "html.parser")
+    assert html.article.img["alt"] == tex and html.article.img["src"] == item["path"]
+    assert html.article.p.get_text() == "按计算"
+    assert files["article.md"].count(item["path"]) == 1
+    assert files["article.txt"] == f"按{tex}计算\n"
+    assert json.loads(files["article.json"])["resources"] == records
+    assert "private" not in str(files)
+    assert f"${tex}$" in render.render(raw, META, records, "latex", {"md"})["article.md"]
+
+
+@pytest.mark.parametrize("tex", [r"\input{X}", r"\def\a{\a}", "x$y", "x" * 257, "a^{b"])
+def test_unsafe_or_unsupported_math_is_literal(tmp_path, monkeypatch, tex):
+    _offline(monkeypatch)
+    raw = f'<p><img data-tex="{tex}"></p>'
+    item = render.prepare(raw, tmp_path, "local", [])[0]
+    assert item["status"] == "failed" and item["missing"] == ["svg"]
+    assert not list(tmp_path.iterdir())
+    assert tex in render.render(raw, META, [item], "both", {"html"})["index.html"]
 
 
 def test_reading_text_normalizes_terminal_codes():

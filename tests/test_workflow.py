@@ -275,3 +275,25 @@ def test_wrong_question_and_marked_truncated_are_rejected(tmp_path):
         with pytest.raises(VaultError):
             save(tmp_path, bad)
     assert not list(tmp_path.iterdir())
+
+
+def test_sourceless_equations_survive_asset_policy_changes(tmp_path):
+    raw = '<p><img data-tex="a^2"><img data-tex="b^2"><img data-tex="a^2"></p>'
+    snap = record(raw=raw)
+    report = storage.archive(
+        tmp_path, snap, formats=set(storage.FORMATS), assets="local", math="both"
+    )
+    assert report["status"] == "complete" and report["generated_formulas"] == 2
+    folder = tmp_path / report["directory"]
+    baseline = (folder / "index.html").read_text()
+    manifest = storage.load(folder)
+    storage.export(folder, set(storage.FORMATS), "both", local_assets=True)
+    assert manifest["views"] == storage.load(folder)["views"]
+    a, b = manifest["versions"][report["version"]]["resources"]
+    assert a["path"] != b["path"]
+    assert baseline.count(a["path"]) == 2 and baseline.count(b["path"]) == 1
+    storage.archive(tmp_path, snap, formats={"html"}, assets="none", math="both")
+    assert "assets/" not in (folder / "index.html").read_text()
+    storage.export(folder, {"html", "md"}, "both", local_assets=True)
+    assert baseline == (folder / "index.html").read_text()
+    assert storage.verify(folder)["integrity"] == "ok"

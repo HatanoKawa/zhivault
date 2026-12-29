@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from filelock import FileLock, Timeout
 
 from . import render
+from .assets import resource_key
 from .models import NUMBER, Target, VaultError
 
 FORMATS = {"html": "index.html", "md": "article.md", "txt": "article.txt", "json": "article.json"}
@@ -274,9 +275,7 @@ def archive(root: Path, snapshot: dict, *, formats: set[str], assets: str, math:
         entry["resources"] = resources
         # Separate the requested view policy from the durable URL-to-file mapping.
         entry["downloaded"] = list(
-            {
-                (r["kind"], r["url"]): r for r in previous + resources if r["status"] == "saved"
-            }.values()
+            {resource_key(r): r for r in previous + resources if r["status"] == "saved"}.values()
         )
         # Retain references to earlier downloads even after a later link-only export.
         saved = doc.setdefault("files", {})
@@ -303,6 +302,9 @@ def archive(root: Path, snapshot: dict, *, formats: set[str], assets: str, math:
         "version": version,
         "new_version": new,
         "views": sorted(doc["views"]),
+        "generated_formulas": sum(
+            r["status"] == "saved" and bool(r.get("generated_by")) for r in resources
+        ),
         "resources": {
             s: sum(r["status"] == s for r in resources)
             for s in ("saved", "failed", "linked", "omitted")
@@ -332,8 +334,8 @@ def export(folder: Path, formats: set[str], math: str | None, local_assets: bool
         entry = doc["versions"][doc["version"]]
         resources = entry["resources"]
         if local_assets:
-            cached = {(r["kind"], r["url"]): r for r in entry.get("downloaded", [])}
-            resources = [cached.get((r["kind"], r["url"]), r) for r in resources]
+            cached = {resource_key(r): r for r in entry.get("downloaded", [])}
+            resources = [cached.get(resource_key(r), r) for r in resources]
         for r in resources:
             if r["status"] == "saved":
                 path = child(folder, r["path"])

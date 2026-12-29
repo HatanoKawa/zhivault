@@ -12,7 +12,8 @@ import nh3
 from bs4 import BeautifulSoup
 from markdownify import MarkdownConverter
 
-from .assets import asset_path, document, embeds, prepare, safe_url
+from .assets import asset_path, document, embeds, prepare, resource_key, safe_url
+from .formulas import inline_math
 
 __all__ = ["page", "plain", "prepare", "render"]
 
@@ -96,34 +97,6 @@ _NAMES = {
 }
 _LANG = re.compile(r"language-([a-zA-Z0-9_+#.-]{1,48})")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
-# A positive list for Markdown math renderers. In particular, never pass user
-# macros, raw HTML, links or math delimiters to an unknown downstream engine.
-_MATH_TOKEN = re.compile(
-    r"[A-Za-z0-9{} .,+*/:=()<>^_-]"
-    r"|\\(?:alpha|beta|gamma|delta|epsilon|theta|lambda|mu|sigma|pi|phi|omega|"
-    r"Gamma|Delta|Theta|Sigma|Phi|Omega|frac|dfrac|tfrac|sqrt|pm|mp|le|ge|leq|geq|"
-    r"ne|neq|approx|sum|prod|lim|int|sin|cos|tan|log|ln|exp|infty|times|cdot|div|"
-    r"to|rightarrow|partial|nabla|left|right|lt|gt)(?![A-Za-z])"
-)
-
-
-def _inline_math(value: str) -> str | None:
-    value = value.strip()
-    if not value or len(value) > 256 or "^^" in value:
-        return None
-    depth = 0
-    pos = 0
-    while pos < len(value):
-        match = _MATH_TOKEN.match(value, pos)
-        if not match:
-            return None
-        depth += (match[0] == "{") - (match[0] == "}")
-        if not 0 <= depth <= 12:
-            return None
-        pos = match.end()
-    if depth:
-        return None
-    return "$" + value.replace("<", r"\lt ").replace(">", r"\gt ") + "$"
 
 
 def _attribute(tag: str, name: str, value: str) -> str | None:
@@ -136,7 +109,13 @@ def _attribute(tag: str, name: str, value: str) -> str | None:
             else None
         )
     if name == "class":
-        if value in {"tex", "formula", "asset-note", "formula-image"} or _LANG.fullmatch(value):
+        if value in {
+            "tex",
+            "formula",
+            "asset-note",
+            "formula-image",
+            "card-cover",
+        } or _LANG.fullmatch(value):
             return value
         return None
     if name in {"start", "colspan", "rowspan"}:
@@ -152,7 +131,7 @@ def _clean(soup: BeautifulSoup) -> str:
         attributes={
             "a": {"href"},
             "ol": {"start"},
-            "img": {"src", "alt", "class"},
+            "img": {"src", "alt", "class", "title"},
             "td": {"colspan", "rowspan"},
             "th": {"colspan", "rowspan"},
             "span": {"class"},
@@ -165,14 +144,15 @@ def _clean(soup: BeautifulSoup) -> str:
 
 def _body(raw: str, resources: list[dict], math: str) -> str:
     soup = document(raw)
-    records = {(r["kind"], r["url"]): r for r in resources}
+    records = {resource_key(r): r for r in resources}
     for tag, kind, url, label in embeds(soup):
-        record = records.get((kind, url), {})
+        formula = kind == "formula"
+        cover = kind == "image" and tag.get("data-card-cover") == "1"
+        record = records.get((kind, url, label if formula else ""), {})
         status = record.get("status")
         src = asset_path(record)
-        formula = kind == "formula"
         replacement = soup.new_tag("span")
-        if formula and math == "none":
+        if (formula and math == "none") or (cover and not src):
             tag.decompose()
             continue
         if formula:
@@ -181,8 +161,12 @@ def _body(raw: str, resources: list[dict], math: str) -> str:
             img = soup.new_tag("img", src=src, alt=label or _NAMES[kind])
             if formula:
                 img["class"] = "formula-image"
+                if math == "both" and label:
+                    img["title"] = label
+            elif cover:
+                img["class"] = "card-cover"
             replacement.append(img)
-        if formula and label and (math in {"both", "latex"} or not src):
+        if formula and label and (math == "latex" or not src):
             code = soup.new_tag("code", attrs={"class": "tex"})
             code.string = label
             replacement.append(code)
@@ -208,6 +192,9 @@ def _body(raw: str, resources: list[dict], math: str) -> str:
 def _text(raw: str, math: str) -> str:
     soup = document(raw)
     for tag, kind, _, label in embeds(soup):
+        if kind == "image" and tag.get("data-card-cover") == "1":
+            tag.decompose()
+            continue
         value = label or f"〔{_NAMES[kind]}〕"
         if kind == "formula" and math == "none":
             value = ""
@@ -261,7 +248,7 @@ class _Markdown(MarkdownConverter):
     def convert_code(self, el, text, parent_tags):
         if "pre" in parent_tags:
             return text
-        if "tex" in el.get("class", []) and (tex := _inline_math(el.get_text())):
+        if "tex" in el.get("class", []) and (tex := inline_math(el.get_text())):
             return tex
         source = el.get_text().replace("\n", " ")
         fence = _fence(source, 1)
@@ -321,8 +308,10 @@ pre{padding:1rem;overflow:auto;font-size:.91em;line-height:1.65;tab-size:4}
 pre code{font-size:inherit;color:inherit;padding:0}
 .formula-image{display:inline-block;vertical-align:middle;margin:0 .17em;
  background:#fff;padding:.12em;border-radius:3px}
+.card-cover{display:inline-block;vertical-align:middle;width:4.5em;height:3em;
+ object-fit:cover;margin:0 .65em 0 0;border-radius:4px}
 .tex{white-space:pre-wrap;overflow-wrap:anywhere}
-.formula img+.tex,.formula code+a{margin-inline-start:.4em;font-size:.77em}
+.formula code+a{margin-inline-start:.4em;font-size:.77em}
 .asset-note{font-size:.88em;color:var(--quiet)}
 @media print{body{color:#111;background:white;font-size:11pt}main{max-width:none;padding:0}
  img,pre,tr,blockquote{break-inside:avoid}pre{white-space:pre-wrap}h2,h3{break-after:avoid}}
@@ -391,6 +380,9 @@ def render(
         notices.append(f"{linked} 项资源需联网查看")
     if missing:
         notices.append(f"{missing} 项公式仅保存了部分格式")
+    generated = sum(r.get("status") == "saved" and bool(r.get("generated_by")) for r in resources)
+    if generated and math in {"both", "svg"}:
+        notices.append(f"{generated} 张公式图由原文 TeX 在本地生成")
     note = " · ".join(notices)
     coverage = {
         "unknown": "正文完整性未确认",
@@ -431,5 +423,7 @@ def render(
         output["article.txt"] = text + "\n"
     if "json" in formats:
         data = {"metadata": metadata, "text": text, "content_html": body, "resources": resources}
-        output["article.json"] = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+        output["article.json"] = (
+            json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        )
     return output

@@ -53,7 +53,7 @@ zhivault list question:11 --offline --output ./archive --format json
 | `-o` / `--output` | 指定归档根目录，缺省读取 `ZHIVAULT_ROOT` 或使用当前目录下的 `archive/` |
 | `--formats html,md` | 可选 `html`、`md`、`txt`、`json` 的逗号组合或 `all`。原始快照和规范文本独立保留，已有阅读格式会在重新归档时同步更新 |
 | `--assets local` | 保存可用的知乎图片和公式图。可改用 `link` 保留可点击的链接，或 `none` 省略二进制资源 |
-| `--math both` | 尽量保存公式图和 TeX，另有 `latex`、`svg`、`none`。公式图缺失时保留可用的源码，不会在本地合成 SVG |
+| `--math both` | 保存公式图和 TeX，另有 `latex`、`svg`、`none`。当原图请求失败或没有图片地址时，尝试用原文 TeX 在本地生成静态 SVG |
 | `--comments none` | `roots` 只取一级评论，`all` 遍历可见回复，`selected` 导入选择清单。在线采集默认最多 50 页，达到预算时标记部分完成 |
 
 ```sh
@@ -67,6 +67,8 @@ zhivault verify "$ITEM"
 - `export` 在原目录离线生成或替换所选阅读文件。`--local-assets` 优先使用历史已下载资源。把个人注释保存在其他文件中，以免重新导出时被覆盖。
 - `update` 只处理讨论区，支持 `--comments roots|all` 或离线 [选择文件](docs/selection.md)。即使原链接失效，已有正文仍可增补讨论。
 - `archive --from-file snapshot.json` 可导入可信的旧原型快照。见[文件格式](docs/archive-format.md)。离线导入时显式指定 `--assets none`，不选择在线评论。
+- `--assets local` 会保存可用的链接卡片封面。阅读文件末尾会列出知乎引用标记中的参考文献。旧归档用 `export` 可补出文献，重新执行 `archive` 才会补下载封面或生成缺少的公式图。
+- 默认 HTML 和 Markdown 用同一张公式图，TeX 保存在替代文本和资源清单中。若偏好 Markdown 里的 `$…$`，可单独执行 `zhivault export "$ITEM" --formats md --math latex`。本地排版只支持有限的常用数学语法，不执行自定义宏。遇到无法排版的公式会保留可用源码并报告缺图。
 - `verify` 比对历史正文、阅读文件、已下载资源和独立评论清单。校验通过只说明文件与本地清单一致。它不能证明上游是否截断，也不能抵御清单和内容一起丢失，请保留独立备份。
 
 第一版以静态阅读为主。视频、音频、一般附件、外部图床和评论图片均不保证下载。正文里识别到且未能按要求保存的资源会列为缺项。浏览器插件和常驻 Hermes 服务尚未实现。

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "zhivault"
-version = "0.1.0"
+version = "0.1.1"
 description = "Read and archive Zhihu answers, articles and selected discussions offline"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,6 +14,7 @@ dependencies = [
   "httpx[socks]>=0.28,<0.29",
   "markdownify>=1.2,<2",
   "nh3>=0.3,<0.4",
+  "ziamath>=0.13,<0.14",
 ]
 
 [project.optional-dependencies]

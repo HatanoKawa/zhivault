@@ -14,6 +14,8 @@ from xml.etree import ElementTree as ET
 import httpx
 from bs4 import BeautifulSoup, Comment, Tag
 
+from . import formulas, richtext
+
 MAX_BYTES = 24 * 1024 * 1024
 MAX_EMBEDS = 256
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
@@ -97,6 +99,7 @@ def document(raw: str) -> BeautifulSoup:
     for picture in soup.find_all("picture"):
         if img := picture.find("img"):
             picture.replace_with(img.extract())
+    richtext.expand(soup, safe_url)
     return soup
 
 
@@ -140,6 +143,8 @@ def embeds(soup: BeautifulSoup):
             kind = "attachment"
             url = safe_url(tag.get("data") or tag.get("href") or tag.get("src"))
         elif tag.name == "a":
+            if tag.get("data-reference-url") == "1":
+                continue
             url = safe_url(tag.get("href"))
             path = urlsplit(url).path
             if tag.has_attr("download") or _ATTACHMENT.search(path) or "file-link" in classes:
@@ -337,6 +342,11 @@ def _fetch(client: httpx.Client, url: str, kind: str, limit: int) -> tuple[bytes
     raise AssetError("redirect_limit")
 
 
+def resource_key(record: dict) -> tuple[str, str, str]:
+    # Different formulas can share a placeholder URL, or have none at all.
+    return record["kind"], record["url"], record.get("tex", "")
+
+
 def asset_path(record: dict) -> str:
     path = record.get("path") or ""
     digest = record.get("sha256") or ""
@@ -366,7 +376,11 @@ def _reuse(directory: Path, old: dict, limit: int):
         or hashlib.sha256(data).hexdigest() != old["sha256"]
     ):
         return None
-    return {key: old[key] for key in ("status", "sha256", "path", "size")}
+    return {
+        key: old[key]
+        for key in ("status", "sha256", "path", "size", "generated_by", "source_error")
+        if key in old
+    }
 
 
 def _write(directory: Path, data: bytes, ext: str) -> dict:
@@ -393,13 +407,13 @@ def prepare(
         raise ValueError("Unsupported resource policy")
     if math not in {"both", "latex", "svg", "none"}:
         raise ValueError("Unsupported formula mode")
-    prior = {(r["kind"], r["url"]): r for r in previous if r.get("status") == "saved"}
+    prior = {resource_key(r): r for r in previous if r.get("status") == "saved"}
     result = {}
     budget = MAX_TOTAL_BYTES
     client = None
     with ExitStack() as stack:
         for _, kind, url, label in embeds(document(raw)):
-            key = (kind, url, label if not url else "")
+            key = (kind, url, label if kind == "formula" or not url else "")
             if key in result:
                 continue
             entry = result[key] = {
@@ -423,9 +437,9 @@ def prepare(
                 entry.update(status="linked")
             elif kind not in {"image", "formula"}:
                 entry.update(reason="unsupported_media")
-            elif not url:
+            elif not url and (kind != "formula" or not label or policy != "local"):
                 entry.update(reason="missing_or_invalid_url")
-            elif not _permitted(url, kind):
+            elif url and not _permitted(url, kind):
                 entry.update(reason="host_or_scheme_blocked")
             elif directory is None:
                 entry.update(reason="no_destination")
@@ -436,9 +450,9 @@ def prepare(
             else:
                 limit = min(MAX_BYTES, budget)
                 try:
-                    cached = _reuse(directory, prior.get((kind, url), {}), limit)
+                    cached = _reuse(directory, prior.get(key, {}), limit)
                     if not cached:
-                        if client is None:
+                        if url and client is None:
                             client = stack.enter_context(
                                 httpx.Client(
                                     headers={"Accept": "image/*", "Accept-Encoding": "identity"},
@@ -447,7 +461,20 @@ def prepare(
                                     trust_env=False,
                                 )
                             )
-                        data, ext = _fetch(client, url, kind, limit)
+                        try:
+                            if not url:
+                                raise AssetError("missing_or_invalid_url")
+                            data, ext = _fetch(client, url, kind, limit)
+                        except (AssetError, httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+                            if kind != "formula" or not (svg := formulas.typeset(label)):
+                                raise
+                            data, ext = _svg(svg), "svg"
+                            entry.update(
+                                generated_by="ziamath",
+                                source_error=str(exc)
+                                if isinstance(exc, AssetError)
+                                else type(exc).__name__,
+                            )
                         if len(data) > limit:
                             raise AssetError("too_large")
                         cached = _write(directory, data, ext)
